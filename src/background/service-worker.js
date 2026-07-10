@@ -37,6 +37,15 @@ chrome.storage.local.get(['filterConfig'], (result) => {
   }
 });
 
+// MV3 service worker 会被销毁，启动时从 storage 恢复录制状态 + 重新注册监听器
+chrome.storage.local.get(['recordingState'], (result) => {
+  if (result.recordingState && result.recordingState.mode === 'RECORDING') {
+    state = result.recordingState;
+    registerWebRequestListeners(state.tabId);
+    console.log('[webrecorder] 恢复录制状态:', state.sessionId);
+  }
+});
+
 // popup → service worker 消息
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'START_RECORD') {
@@ -49,7 +58,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === 'GET_STATE') {
     sendResponse(state);
-    return false;
+    return true;
   }
 });
 
@@ -62,6 +71,8 @@ async function startRecord(name, tabScope) {
   const tabId = tabScope === 'current' ? (await chrome.tabs.query({ active: true }))[0].id : null;
 
   state = { mode: 'RECORDING', sessionId, tabId, sessionName, count: 0 };
+  // 持久化到 storage，service worker 销毁重启后能恢复
+  chrome.storage.local.set({ recordingState: state });
 
   // POST /session
   try {
@@ -99,6 +110,7 @@ async function stopRecord() {
     // 即使 receiver 不响应也停止本地状态
   }
   state = { mode: 'IDLE' };
+  chrome.storage.local.remove('recordingState');
   recordMap.clear();
   broadcastState();
   return { ok: true };
@@ -278,6 +290,7 @@ async function onComplete(details) {
       body: JSON.stringify(payload),
     });
     state.count++;
+    chrome.storage.local.set({ recordingState: state }); // 持久化 count
     broadcastState(); // 更新浮标计数
   } catch (e) {
     console.error('POST /record failed:', e);
