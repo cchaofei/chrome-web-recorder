@@ -114,6 +114,12 @@ function broadcastState() {
       }).catch(() => {});
     }
   });
+  // 同时发给 popup（extension page）
+  chrome.runtime.sendMessage({
+    type: 'REC_STATE', state: state.mode,
+    sessionId: state.sessionId, sessionName: state.sessionName,
+    count: state.count,
+  }).catch(() => {});  // 没 popup 监听时静默
 }
 
 // webRequest 五阶段监听
@@ -221,9 +227,19 @@ async function onComplete(details) {
   // 等待 filter onstop（动态资源）
   if (entry.filter && !entry.completed) {
     await new Promise((resolve) => {
+      const timeout = setTimeout(() => {
+        // filter onstop 超时，放弃响应体，保留元数据
+        entry.completed = true;
+        entry.chunks = [];  // 清空，不附响应体
+        resolve();
+      }, 10000);
       const check = () => {
-        if (entry.completed) resolve();
-        else setTimeout(check, 50);
+        if (entry.completed) {
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          setTimeout(check, 50);
+        }
       };
       check();
     });
