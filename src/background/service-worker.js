@@ -57,7 +57,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'GET_STATE') {
-    sendResponse(state);
+    // service worker 可能重启过，内存 state 是 IDLE 但 storage 还在录制——先恢复
+    handleGetState().then(sendResponse);
     return true;
   }
   if (msg.type === 'FLOATBAR_STOP') {
@@ -70,6 +71,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 });
+
+async function handleGetState() {
+  // service worker 可能重启过，内存 state 是 IDLE 但 storage 还在录制——先恢复
+  if (state.mode !== 'RECORDING') {
+    const result = await chrome.storage.local.get('recordingState');
+    if (result.recordingState && result.recordingState.mode === 'RECORDING') {
+      state = result.recordingState;
+      registerWebRequestListeners(state.tabId);
+      console.log('[webrecorder] GET_STATE 触发恢复:', state.sessionId, 'count:', state.count);
+    }
+  }
+  return state;
+}
 
 async function startRecord(name, tabScope) {
   if (state.mode === 'RECORDING') {
