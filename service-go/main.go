@@ -27,7 +27,8 @@ func main() {
 			log.Fatalf("http receiver: %v", err)
 		}
 	case "mcp":
-		// MCP server 在 Task 7 实现，这里先占位
-		log.Fatal("mcp mode not implemented yet")
+		if err := RunMCPServer(st); err != nil {
+			log.Fatalf("mcp server: %v", err)
+		}
 	}
 }
