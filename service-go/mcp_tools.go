@@ -1,6 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	"webrecorder/store"
 )
 
@@ -38,6 +43,189 @@ func ListSessions(st *store.Store, args ListSessionsArgs) ([]SessionInfo, error)
 			StartedAt:    s.StartedAt,
 			EndedAt:      s.EndedAt,
 			RequestCount: s.RequestCount,
+		})
+	}
+	return out, nil
+}
+
+// RequestSummary 是 list_requests / search_requests 返回给 LLM 的请求摘要。
+type RequestSummary struct {
+	ID           string `json:"id"`
+	Method       string `json:"method"`
+	URL          string `json:"url"`
+	StatusCode   int    `json:"status_code"`
+	ResourceType string `json:"resource_type"`
+	StartedAt    string `json:"started_at"`
+}
+
+// ListRequestsArgs 是 list_requests 工具的入参。
+type ListRequestsArgs struct {
+	SessionID    string `json:"session_id"`
+	URLContains  string `json:"url_contains"`
+	Method       string `json:"method"`
+	ResourceType string `json:"resource_type"`
+	Limit        int    `json:"limit"`
+}
+
+// ListRequests 是 list_requests 工具的处理函数。
+// limit<=0 或 >500 时 clamp 到 100。
+func ListRequests(st *store.Store, args ListRequestsArgs) ([]RequestSummary, error) {
+	limit := args.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	reqs, err := st.ListRequests(args.SessionID, store.ListReqFilters{
+		URLContains:  args.URLContains,
+		Method:       args.Method,
+		ResourceType: args.ResourceType,
+		Limit:        limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RequestSummary, 0, len(reqs))
+	for _, r := range reqs {
+		out = append(out, RequestSummary{
+			ID: r.ID, Method: r.Method, URL: r.URL,
+			StatusCode: r.StatusCode, ResourceType: r.ResourceType, StartedAt: r.StartedAt,
+		})
+	}
+	return out, nil
+}
+
+// GetRequestArgs 是 get_request 工具的入参。
+type GetRequestArgs struct {
+	RequestID      string `json:"request_id"`
+	IncludeHeaders bool   `json:"include_headers"`
+}
+
+// RequestDetail 是 get_request 工具返回的完整请求元数据。
+// RequestBody 用 base64 编码返回（请求体可能二进制）。
+type RequestDetail struct {
+	RequestSummary
+	TabID           int               `json:"tab_id,omitempty"`
+	URLHost         string            `json:"url_host"`
+	URLPath         string            `json:"url_path"`
+	RequestHeaders  map[string]string `json:"request_headers,omitempty"`
+	RequestBody     string            `json:"request_body"`
+	RequestBodyEnc  string            `json:"request_body_encoding"`
+	ResponseHeaders map[string]string `json:"response_headers,omitempty"`
+	ContentType     string            `json:"content_type"`
+	CompletedAt     string            `json:"completed_at"`
+	DurationMs      int               `json:"duration_ms"`
+}
+
+// GetRequest 是 get_request 工具的处理函数。
+func GetRequest(st *store.Store, args GetRequestArgs) (*RequestDetail, error) {
+	r, err := st.GetRequest(args.RequestID)
+	if err != nil {
+		return nil, fmt.Errorf("request not found: %s", args.RequestID)
+	}
+	d := &RequestDetail{
+		RequestSummary: RequestSummary{
+			ID: r.ID, Method: r.Method, URL: r.URL,
+			StatusCode: r.StatusCode, ResourceType: r.ResourceType, StartedAt: r.StartedAt,
+		},
+		TabID: r.TabID, URLHost: r.URLHost, URLPath: r.URLPath,
+		RequestBodyEnc: r.RequestBodyEncoding, ContentType: r.ContentType,
+		CompletedAt: r.CompletedAt, DurationMs: r.DurationMs,
+	}
+	// 请求体 base64 编码返回（请求体可能二进制）
+	if len(r.RequestBody) > 0 {
+		d.RequestBody = base64.StdEncoding.EncodeToString(r.RequestBody)
+	}
+	if args.IncludeHeaders {
+		// headers 是 JSON string，解析失败则返回空 map（不致命）
+		_ = json.Unmarshal([]byte(r.RequestHeaders), &d.RequestHeaders)
+		_ = json.Unmarshal([]byte(r.ResponseHeaders), &d.ResponseHeaders)
+	}
+	return d, nil
+}
+
+// GetResponseBodyArgs 是 get_response_body 工具的入参。
+type GetResponseBodyArgs struct {
+	RequestID string `json:"request_id"`
+	MaxSize   int    `json:"max_size"`
+}
+
+// BodyResult 是 get_response_body 工具返回的响应体。
+type BodyResult struct {
+	Body      string `json:"body"`
+	Encoding  string `json:"encoding"`
+	Size      int    `json:"size"`
+	Truncated bool   `json:"truncated"`
+}
+
+// ErrStaticNoBody 静态资源调 get_response_body 时返回的错误，引导 LLM 改用 replay_static。
+var ErrStaticNoBody = fmt.Errorf("static resource has no body, use replay_static")
+
+// GetResponseBody 是 get_response_body 工具的处理函数。
+// 静态资源（resource_type=static）返回 ErrStaticNoBody 引导 LLM 用 replay_static。
+func GetResponseBody(st *store.Store, args GetResponseBodyArgs) (*BodyResult, error) {
+	r, err := st.GetRequest(args.RequestID)
+	if err != nil {
+		return nil, fmt.Errorf("request not found: %s", args.RequestID)
+	}
+	if r.ResourceType == "static" {
+		return nil, ErrStaticNoBody
+	}
+	rb, err := st.GetResponseBody(args.RequestID)
+	if err != nil {
+		return nil, fmt.Errorf("response body not found")
+	}
+	maxSize := args.MaxSize
+	if maxSize <= 0 {
+		maxSize = 1024 * 1024 // 默认 1MB
+	}
+	body := rb.Body
+	truncated := false
+	if len(body) > maxSize {
+		body = body[:maxSize]
+		truncated = true
+	}
+	// 文本类直接返回，二进制 base64
+	enc := "text"
+	out := string(body)
+	if rb.Encoding == "base64" || isBinaryContentType(r.ContentType) {
+		enc = "base64"
+		out = base64.StdEncoding.EncodeToString(body)
+	}
+	return &BodyResult{Body: out, Encoding: enc, Size: len(rb.Body), Truncated: truncated || rb.Truncated}, nil
+}
+
+// isBinaryContentType 判断 content-type 是否为二进制类型（响应体需 base64 编码返回）。
+func isBinaryContentType(ct string) bool {
+	ct = strings.ToLower(strings.SplitN(ct, ";", 2)[0])
+	return strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "font/") ||
+		ct == "application/octet-stream" || strings.HasPrefix(ct, "video/")
+}
+
+// SearchRequestsArgs 是 search_requests 工具的入参。
+type SearchRequestsArgs struct {
+	SessionID string `json:"session_id"`
+	Query     string `json:"query"`
+	Limit     int    `json:"limit"`
+}
+
+// SearchRequests 是 search_requests 工具的处理函数。
+// limit<=0 或 >500 时 clamp 到 50。
+func SearchRequests(st *store.Store, args SearchRequestsArgs) ([]RequestSummary, error) {
+	limit := args.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	if args.Query == "" {
+		return nil, fmt.Errorf("query is required")
+	}
+	reqs, err := st.SearchRequests(args.SessionID, args.Query, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RequestSummary, 0, len(reqs))
+	for _, r := range reqs {
+		out = append(out, RequestSummary{
+			ID: r.ID, Method: r.Method, URL: r.URL,
+			StatusCode: r.StatusCode, ResourceType: r.ResourceType, StartedAt: r.StartedAt,
 		})
 	}
 	return out, nil

@@ -70,3 +70,106 @@ func TestListSessions_LimitClamped(t *testing.T) {
 		t.Errorf("empty store should return 0, got %+v", got)
 	}
 }
+
+func TestListRequests_FiltersViaTool(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if err := st.CreateSession(store.Session{ID: "s1", Name: "n", TabScope: "current", StartedAt: "t"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r1", SessionID: "s1", Method: "GET", URL: "https://a.com/x", StartedAt: "t1", ResourceType: "static"}); err != nil {
+		t.Fatalf("InsertRequest r1: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r2", SessionID: "s1", Method: "POST", URL: "https://a.com/api", StartedAt: "t2", ResourceType: "dynamic"}); err != nil {
+		t.Fatalf("InsertRequest r2: %v", err)
+	}
+
+	got, err := ListRequests(st, ListRequestsArgs{SessionID: "s1", ResourceType: "static", Limit: 10})
+	if err != nil {
+		t.Fatalf("ListRequests: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "r1" {
+		t.Errorf("filter static = %+v, want [r1]", got)
+	}
+}
+
+func TestGetRequest_NotFound(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	_, err = GetRequest(st, GetRequestArgs{RequestID: "nope"})
+	if err == nil {
+		t.Errorf("expected error for not found, got nil")
+	}
+}
+
+func TestGetResponseBody_StaticReturnsError(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if err := st.CreateSession(store.Session{ID: "s1", Name: "n", TabScope: "current", StartedAt: "t"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r1", SessionID: "s1", Method: "GET", URL: "x", StartedAt: "t", ResourceType: "static"}); err != nil {
+		t.Fatalf("InsertRequest: %v", err)
+	}
+
+	_, err = GetResponseBody(st, GetResponseBodyArgs{RequestID: "r1"})
+	if err != ErrStaticNoBody {
+		t.Errorf("expected ErrStaticNoBody, got %v", err)
+	}
+}
+
+func TestGetResponseBody_DynamicReturnsBody(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if err := st.CreateSession(store.Session{ID: "s1", Name: "n", TabScope: "current", StartedAt: "t"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r1", SessionID: "s1", Method: "GET", URL: "x", StartedAt: "t", ResourceType: "dynamic", ContentType: "application/json"}); err != nil {
+		t.Fatalf("InsertRequest: %v", err)
+	}
+	if err := st.InsertResponseBody(store.ResponseBody{RequestID: "r1", Body: []byte(`{"k":1}`), Encoding: "utf8", Size: 7}); err != nil {
+		t.Fatalf("InsertResponseBody: %v", err)
+	}
+
+	got, err := GetResponseBody(st, GetResponseBodyArgs{RequestID: "r1"})
+	if err != nil {
+		t.Fatalf("GetResponseBody: %v", err)
+	}
+	if got.Body != `{"k":1}` || got.Encoding != "text" {
+		t.Errorf("got %+v, want body={\"k\":1} encoding=text", got)
+	}
+}
+
+func TestSearchRequestsViaTool(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if err := st.CreateSession(store.Session{ID: "s1", Name: "n", TabScope: "current", StartedAt: "t"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r1", SessionID: "s1", Method: "GET", URL: "https://a.com/foo", StartedAt: "t1"}); err != nil {
+		t.Fatalf("InsertRequest: %v", err)
+	}
+
+	got, err := SearchRequests(st, SearchRequestsArgs{SessionID: "s1", Query: "foo", Limit: 10})
+	if err != nil {
+		t.Fatalf("SearchRequests: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "r1" {
+		t.Errorf("search = %+v, want [r1]", got)
+	}
+}

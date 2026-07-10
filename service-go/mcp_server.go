@@ -17,7 +17,11 @@ func RunMCPServer(st *store.Store) error {
 	)
 
 	registerListSessions(s, st)
-	// 其余工具在 Task 8-10 注册
+	registerListRequests(s, st)
+	registerGetRequest(s, st)
+	registerGetResponseBody(s, st)
+	registerSearchRequests(s, st)
+	// 其余工具在 Task 9-10 注册
 
 	log.Println("MCP server running on stdio")
 	if err := server.ServeStdio(s); err != nil {
@@ -44,6 +48,107 @@ func registerListSessions(s *server.MCPServer, st *store.Store) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		data, err := json.Marshal(sessions)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerListRequests 注册 list_requests 工具。
+func registerListRequests(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("list_requests",
+		mcp.WithDescription("按 session 列出请求，可按 URL/方法/类型过滤"),
+		mcp.WithString("session_id", mcp.Required(), mcp.Description("session ID")),
+		mcp.WithString("url_contains", mcp.Description("URL 子串过滤")),
+		mcp.WithString("method", mcp.Description("HTTP 方法过滤")),
+		mcp.WithString("resource_type", mcp.Description("static 或 dynamic")),
+		mcp.WithNumber("limit", mcp.Description("最多返回数量，默认 100")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args ListRequestsArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := ListRequests(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerGetRequest 注册 get_request 工具。
+func registerGetRequest(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("get_request",
+		mcp.WithDescription("拿单个请求的完整元数据 + 请求头 + 请求体（请求体 base64 编码）"),
+		mcp.WithString("request_id", mcp.Required(), mcp.Description("request ID")),
+		mcp.WithBoolean("include_headers", mcp.Description("是否返回请求/响应头，默认 false")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args GetRequestArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := GetRequest(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerGetResponseBody 注册 get_response_body 工具。
+// 静态资源返回 ErrStaticNoBody 错误，引导 LLM 改用 replay_static。
+func registerGetResponseBody(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("get_response_body",
+		mcp.WithDescription("拿动态资源响应体（静态资源请用 replay_static）"),
+		mcp.WithString("request_id", mcp.Required(), mcp.Description("request ID")),
+		mcp.WithNumber("max_size", mcp.Description("最大返回字节数，默认 1MB")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args GetResponseBodyArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := GetResponseBody(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerSearchRequests 注册 search_requests 工具。
+func registerSearchRequests(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("search_requests",
+		mcp.WithDescription("全文搜索 session 内的 URL / 请求头 / 请求体"),
+		mcp.WithString("session_id", mcp.Required(), mcp.Description("session ID")),
+		mcp.WithString("query", mcp.Required(), mcp.Description("搜索关键词")),
+		mcp.WithNumber("limit", mcp.Description("最多返回数量，默认 50")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args SearchRequestsArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := SearchRequests(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
