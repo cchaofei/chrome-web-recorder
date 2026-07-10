@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -285,6 +286,17 @@ func Navigate(httpPort int, args NavigateArgs) (*NavigateResult, error) {
 	}
 	defer resp.Body.Close()
 
+	// 常驻进程在内部错误时（扩展没连、globalCS nil）用 http.Error 返回纯文本 + non-200。
+	// 此时 body 不是 JSON，json.Decode 会失败且 wsResp 保持零值（Error=""），LLM 读不到原因。
+	// 这里在 Decode 前拦截 non-200，把状态码和纯文本 body 透传到 Error。
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return &NavigateResult{
+			OK: false,
+			Error: fmt.Sprintf("receiver error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body))),
+		}, nil
+	}
+
 	var wsResp struct {
 		ID     string          `json:"id"`
 		OK     bool            `json:"ok"`
@@ -339,6 +351,17 @@ func Evaluate(httpPort int, args EvaluateArgs) (*EvaluateResult, error) {
 		return &EvaluateResult{OK: false, Error: "receiver not running: " + err.Error()}, nil
 	}
 	defer resp.Body.Close()
+
+	// 常驻进程在内部错误时（扩展没连、globalCS nil）用 http.Error 返回纯文本 + non-200。
+	// 此时 body 不是 JSON，json.Decode 会失败且 wsResp 保持零值（Error=""），LLM 读不到原因。
+	// 这里在 Decode 前拦截 non-200，把状态码和纯文本 body 透传到 Error。
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return &EvaluateResult{
+			OK: false,
+			Error: fmt.Sprintf("receiver error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body))),
+		}, nil
+	}
 
 	var wsResp struct {
 		ID     string          `json:"id"`

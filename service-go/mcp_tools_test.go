@@ -355,3 +355,58 @@ func TestEvaluate_ReceiverDown(t *testing.T) {
 		t.Errorf("error = %q", result.Error)
 	}
 }
+
+// TestNavigate_ReceiverHTTPError 验证常驻进程用 http.Error 返回 non-200 + 纯文本时
+// （如扩展没连、globalCS nil 触发 503），Navigate 把状态码和纯文本透传到 Error
+// 而不是因 json.Decode 失败返回空 Error。
+func TestNavigate_ReceiverHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "extension not connected", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	result, err := Navigate(port, NavigateArgs{URL: "https://example.com"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if result.OK {
+		t.Errorf("expected ok=false on 503")
+	}
+	if !strings.Contains(result.Error, "receiver error") {
+		t.Errorf("error = %q, want contains \"receiver error\"", result.Error)
+	}
+	if !strings.Contains(result.Error, "503") {
+		t.Errorf("error = %q, want contains status code 503", result.Error)
+	}
+	if !strings.Contains(result.Error, "extension not connected") {
+		t.Errorf("error = %q, want contains receiver body text", result.Error)
+	}
+}
+
+// TestEvaluate_ReceiverHTTPError 验证常驻进程用 http.Error 返回 non-200 + 纯文本时，
+// Evaluate 把状态码和纯文本透传到 Error。
+func TestEvaluate_ReceiverHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "extension not connected", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	result, err := Evaluate(port, EvaluateArgs{Script: "1+1"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if result.OK {
+		t.Errorf("expected ok=false on 503")
+	}
+	if !strings.Contains(result.Error, "receiver error") {
+		t.Errorf("error = %q, want contains \"receiver error\"", result.Error)
+	}
+	if !strings.Contains(result.Error, "503") {
+		t.Errorf("error = %q, want contains status code 503", result.Error)
+	}
+	if !strings.Contains(result.Error, "extension not connected") {
+		t.Errorf("error = %q, want contains receiver body text", result.Error)
+	}
+}
