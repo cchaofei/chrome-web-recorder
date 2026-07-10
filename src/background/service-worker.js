@@ -77,7 +77,7 @@ async function startRecord(name, tabScope) {
   }
   const sessionId = generateSessionId();
   const sessionName = name || defaultSessionName();
-  const tabId = tabScope === 'current' ? (await chrome.tabs.query({ active: true }))[0].id : null;
+  const tabId = tabScope === 'current' ? (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id : null;
 
   state = { mode: 'RECORDING', sessionId, tabId, sessionName, count: 0 };
   // 持久化到 storage，service worker 销毁重启后能恢复
