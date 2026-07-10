@@ -70,6 +70,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.storage.local.set({ filterConfig });
     return false;
   }
+  if (msg.type === 'DYNAMIC_RECORD') {
+    handleDynamicRecord(msg.payload, sender.tab && sender.tab.id);
+    return false;
+  }
 });
 
 async function handleGetState() {
@@ -228,68 +232,23 @@ function onHeaders(details) {
   const contentType = respHeaders['content-type'];
   const kind = classify(contentType, details.url);
 
+  // dynamic 资源由 content script (inject.js) hook fetch/XHR 抓响应体，
+  // webRequest 不录 dynamic 避免重复
+  if (kind === 'dynamic') {
+    recordMap.delete(details.requestId);
+    return;
+  }
+
   entry.contentType = contentType;
   entry.responseHeaders = respHeaders;
   entry.resourceType = kind;
-
-  if (kind === 'dynamic') {
-    // 创建 filter 抓响应体
-    try {
-      const filter = chrome.webRequest.filterResponseBody(details.requestId);
-      console.log('[webrecorder] filter 创建成功:', details.url);
-      filter.onstart = () => {};
-      filter.ondata = (event) => {
-        entry.chunks.push(new Uint8Array(event.data));
-        filter.write(event.data); // 放行数据
-      };
-      filter.onstop = () => {
-        entry.completed = true;
-        console.log('[webrecorder] filter onstop, chunks:', entry.chunks.length, 'bytes:', entry.chunks.reduce((s,c)=>s+c.length,0));
-        filter.disconnect();
-      };
-      entry.filter = filter;
-    } catch (e) {
-      console.log('[webrecorder] filter 创建失败:', e.message, details.url);
-      entry.filter = null;
-    }
-  }
 }
 
 async function onComplete(details) {
   const entry = recordMap.get(details.requestId);
-  if (!entry) {
-    return;
-  }
+  if (!entry) return;  // dynamic 的已在 onHeaders 删了
+
   const completedAt = beijingTimestamp();
-  const durationMs = 0; // 简化，实际可算 startedAt 差
-
-  // 等待 filter onstop（动态资源）
-  if (entry.filter && !entry.completed) {
-    await new Promise((resolve) => {
-      const timeout = setTimeout(() => {
-        // filter onstop 超时，放弃响应体，保留元数据
-        entry.completed = true;
-        entry.chunks = [];  // 清空，不附响应体
-        resolve();
-      }, 10000);
-      const check = () => {
-        if (entry.completed) {
-          clearTimeout(timeout);
-          resolve();
-        } else {
-          setTimeout(check, 50);
-        }
-      };
-      check();
-    });
-  }
-
-  // 拼接响应体
-  let body = null;
-  if (entry.resourceType === 'dynamic' && entry.chunks.length > 0) {
-    body = concatChunks(entry.chunks);
-  }
-
   const payload = buildRecordPayload({
     sessionId: state.sessionId,
     tabId: entry.tabId,
@@ -299,15 +258,14 @@ async function onComplete(details) {
     requestBody: entry.requestBody,
     statusCode: details.statusCode,
     responseHeaders: entry.responseHeaders,
-    body,
+    body: null,  // static 不附响应体
     resourceType: entry.resourceType,
     contentType: entry.contentType,
     startedAt: entry.startedAt,
     completedAt,
-    durationMs,
+    durationMs: 0,
   });
 
-  // POST /record
   try {
     await fetch(`${RECEIVER_URL}/record`, {
       method: 'POST',
@@ -315,13 +273,57 @@ async function onComplete(details) {
       body: JSON.stringify(payload),
     });
     state.count++;
-    chrome.storage.local.set({ recordingState: state }); // 持久化 count
-    broadcastState(); // 更新浮标计数
+    chrome.storage.local.set({ recordingState: state });
+    broadcastState();
   } catch (e) {
     console.error('POST /record failed:', e);
   }
 
   recordMap.delete(details.requestId);
+}
+
+// content script (inject.js) hook fetch/XHR 抓的动态资源记录
+async function handleDynamicRecord(payload, tabId) {
+  if (state.mode !== 'RECORDING') return;
+  if (shouldFilter(payload.url, filterConfig.extraBlocklist) && filterConfig.filterThirdParty) return;
+
+  const reqEnc = payload.requestBody ? (payload.requestBody.type === 'base64' ? 'base64' : 'utf8') : null;
+  const reqBody = payload.requestBody ? payload.requestBody.value : null;
+  const respEnc = payload.responseBody ? (payload.responseBody.type === 'base64' ? 'base64' : 'utf8') : null;
+  const respBody = payload.responseBody ? payload.responseBody.value : null;
+
+  const recordPayload = {
+    session_id: state.sessionId,
+    tab_id: tabId || 0,
+    method: payload.method,
+    url: payload.url,
+    request_headers: payload.requestHeaders || {},
+    request_body: reqBody,
+    request_body_encoding: reqEnc,
+    status_code: payload.status || 0,
+    response_headers: payload.responseHeaders || {},
+    response_body: respBody,
+    response_body_encoding: respEnc,
+    response_body_truncated: false,
+    resource_type: 'dynamic',
+    content_type: payload.contentType || '',
+    started_at: beijingTimestamp(),
+    completed_at: beijingTimestamp(),
+    duration_ms: 0,
+  };
+
+  try {
+    await fetch(`${RECEIVER_URL}/record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(recordPayload),
+    });
+    state.count++;
+    chrome.storage.local.set({ recordingState: state });
+    broadcastState();
+  } catch (e) {
+    console.error('POST /record (dynamic) failed:', e);
+  }
 }
 
 function onError(details) {

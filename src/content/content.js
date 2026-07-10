@@ -1,3 +1,10 @@
+// 接收 inject.js（MAIN world）的 fetch/XHR 抓取记录，转发给 service worker
+window.addEventListener('message', (event) => {
+  if (event.source !== window) return;
+  if (!event.data || event.data.source !== 'webrecorder-inject') return;
+  chrome.runtime.sendMessage({ type: 'DYNAMIC_RECORD', payload: event.data.payload }).catch(() => {});
+});
+
 let floatbar = null;
 
 chrome.runtime.onMessage.addListener((msg) => {
