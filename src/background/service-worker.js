@@ -236,6 +236,7 @@ function onHeaders(details) {
     // 创建 filter 抓响应体
     try {
       const filter = chrome.webRequest.filterResponseBody(details.requestId);
+      console.log('[webrecorder] filter 创建成功:', details.url);
       filter.onstart = () => {};
       filter.ondata = (event) => {
         entry.chunks.push(new Uint8Array(event.data));
@@ -243,11 +244,12 @@ function onHeaders(details) {
       };
       filter.onstop = () => {
         entry.completed = true;
+        console.log('[webrecorder] filter onstop, chunks:', entry.chunks.length, 'bytes:', entry.chunks.reduce((s,c)=>s+c.length,0));
         filter.disconnect();
       };
       entry.filter = filter;
     } catch (e) {
-      // filter 创建失败，标记无响应体
+      console.log('[webrecorder] filter 创建失败:', e.message, details.url);
       entry.filter = null;
     }
   }
