@@ -39,7 +39,61 @@ func buildMux(st *store.Store, cfg config.Config) *http.ServeMux {
 	mux.HandleFunc("/record", func(w http.ResponseWriter, r *http.Request) {
 		handleRecord(w, r, st)
 	})
+	mux.HandleFunc("/internal/navigate", func(w http.ResponseWriter, r *http.Request) {
+		handleInternalNavigate(w, r)
+	})
+	mux.HandleFunc("/internal/evaluate", func(w http.ResponseWriter, r *http.Request) {
+		handleInternalEvaluate(w, r)
+	})
 	return mux
+}
+
+// handleInternalNavigate 接收 MCP 进程的 navigate 请求，通过 WS 转给扩展。
+func handleInternalNavigate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL   string `json:"url"`
+		TabID int    `json:"tabId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if globalCS == nil {
+		http.Error(w, "control server not ready", http.StatusServiceUnavailable)
+		return
+	}
+	resp, err := globalCS.SendCommand("navigate", req.TabID, map[string]string{"url": req.URL})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+// handleInternalEvaluate 接收 MCP 进程的 evaluate 请求，通过 WS 转给扩展。
+func handleInternalEvaluate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Script  string `json:"script"`
+		TabID   int    `json:"tabId"`
+		Timeout int    `json:"timeout"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if globalCS == nil {
+		http.Error(w, "control server not ready", http.StatusServiceUnavailable)
+		return
+	}
+	resp, err := globalCS.SendCommand("evaluate", req.TabID, map[string]interface{}{
+		"script":  req.Script,
+		"timeout": req.Timeout,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	json.NewEncoder(w).Encode(resp)
 }
 
 func handlePing(w http.ResponseWriter, r *http.Request) {

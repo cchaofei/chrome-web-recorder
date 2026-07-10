@@ -23,6 +23,12 @@ func main() {
 
 	switch mode {
 	case "http":
+		// HTTP 和 WS 在同一个进程，WS 用 goroutine 起
+		go func() {
+			if err := RunWS(st, cfg); err != nil {
+				log.Printf("ws server: %v", err)
+			}
+		}()
 		if err := Run(st, cfg); err != nil {
 			log.Fatalf("http receiver: %v", err)
 		}
