@@ -167,7 +167,7 @@ function registerWebRequestListeners(scopeTabId) {
   const filter = { urls: ['<all_urls>'] };
   if (scopeTabId) filter.tabId = scopeTabId;
   const reqOpt = ['requestBody', 'extraHeaders'];
-  const hdrOpt = ['extraHeaders'];
+  const hdrOpt = ['requestHeaders', 'extraHeaders'];
 
   chrome.webRequest.onBeforeRequest.addListener(onBefore, filter, reqOpt);
   chrome.webRequest.onSendHeaders.addListener(onSend, filter, hdrOpt);
