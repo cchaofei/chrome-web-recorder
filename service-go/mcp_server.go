@@ -244,9 +244,10 @@ func registerReplayStatic(s *server.MCPServer, st *store.Store) {
 // 用录制的 headers（含 cookie/authorization）自动带认证。用于自动查分页、改参数重试。
 func registerReplayRequest(s *server.MCPServer, st *store.Store) {
 	tool := mcp.NewTool("replay_request",
-		mcp.WithDescription("用存的请求元数据重放（static/dynamic 都行），可覆盖 URL query 参数（如 page=2）。自动带录制的 cookie/authorization。用于自动查分页、改参数重试。对有副作用的 POST 要谨慎"),
+		mcp.WithDescription("用存的请求元数据重放（static/dynamic 都行），可覆盖 URL query 参数和 headers。默认用录制的 headers（含 cookie/authorization），可用 headers_overrides 覆盖（cookie/authorization 过期时换新的）。用于自动查分页、改参数重试。对有副作用的 POST 要谨慎"),
 		mcp.WithString("request_id", mcp.Required(), mcp.Description("request ID")),
 		mcp.WithObject("param_overrides", mcp.Description("要覆盖的 URL query 参数 map[string]string，如 {\"page\":\"2\",\"pageSize\":\"20\"}")),
+		mcp.WithObject("headers_overrides", mcp.Description("要覆盖的请求头 map[string]string，如 {\"authorization\":\"Bearer 新token\",\"cookie\":\"新的cookie\"}。默认用录制的，这里覆盖")),
 		mcp.WithBoolean("include_headers", mcp.Description("是否返回响应头")),
 		mcp.WithNumber("max_size", mcp.Description("最大返回字节数，默认 1MB")),
 		mcp.WithNumber("timeout", mcp.Description("超时秒数，默认 30")),

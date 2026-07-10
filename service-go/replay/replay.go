@@ -120,11 +120,11 @@ func Do(st *store.Store, requestID string, opts ReplayOpts) (*ReplayResult, erro
 	return result, nil
 }
 
-// ReplayRequest 用存的请求元数据重放，支持覆盖 URL query 参数。
+// ReplayRequest 用存的请求元数据重放，支持覆盖 URL query 参数和 headers。
 // 不区分 static/dynamic（dynamic 也重放，用于自动查分页、改参数重试等）。
-// 用录制的 headers（含 cookie/authorization）自动带认证。
+// 默认用录制的 headers（含 cookie/authorization），可用 headersOverrides 覆盖（如换当前 authorization）。
 // 注意：对有副作用的 POST 请求要谨慎。
-func ReplayRequest(st *store.Store, requestID string, paramOverrides map[string]string, opts ReplayOpts) (*ReplayResult, error) {
+func ReplayRequest(st *store.Store, requestID string, paramOverrides map[string]string, headersOverrides map[string]string, opts ReplayOpts) (*ReplayResult, error) {
 	r, err := st.GetRequest(requestID)
 	if err != nil {
 		return nil, fmt.Errorf("request not found: %s", requestID)
@@ -154,8 +154,16 @@ func ReplayRequest(st *store.Store, requestID string, paramOverrides map[string]
 		finalURL = u.String()
 	}
 
+	// 合并 headers：录制的 + overrides（overrides 覆盖，用于换当前 authorization/cookie）
 	var reqHeaders map[string]string
 	_ = json.Unmarshal([]byte(r.RequestHeaders), &reqHeaders)
+	merged := make(map[string]string)
+	for k, v := range reqHeaders {
+		merged[k] = v
+	}
+	for k, v := range headersOverrides {
+		merged[k] = v
+	}
 
 	var bodyReader io.Reader
 	if len(r.RequestBody) > 0 {
@@ -166,7 +174,7 @@ func ReplayRequest(st *store.Store, requestID string, paramOverrides map[string]
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	for k, v := range reqHeaders {
+	for k, v := range merged {
 		if autoHeaders[strings.ToLower(k)] {
 			continue
 		}

@@ -257,18 +257,19 @@ func ReplayStatic(st *store.Store, args ReplayStaticArgs) (*replay.ReplayResult,
 
 // ReplayRequestArgs 是 replay_request 工具的入参。
 type ReplayRequestArgs struct {
-	RequestID      string            `json:"request_id"`
-	ParamOverrides map[string]string `json:"param_overrides"`
-	IncludeHeaders bool              `json:"include_headers"`
-	MaxSize        int               `json:"max_size"`
-	Timeout        int               `json:"timeout"`
+	RequestID       string            `json:"request_id"`
+	ParamOverrides  map[string]string `json:"param_overrides"`
+	HeadersOverrides map[string]string `json:"headers_overrides"`
+	IncludeHeaders  bool              `json:"include_headers"`
+	MaxSize         int               `json:"max_size"`
+	Timeout         int               `json:"timeout"`
 }
 
-// ReplayRequest 用存的请求元数据重放（支持 static + dynamic），可覆盖 URL query 参数。
-// 用录制的 headers（含 cookie/authorization）自动带认证。用于自动查分页、改参数重试。
-// 注意：对有副作用的 POST 请求要谨慎。
+// ReplayRequest 用存的请求元数据重放（支持 static + dynamic），可覆盖 URL query 参数和 headers。
+// 默认用录制的 headers（含 cookie/authorization），可用 headers_overrides 覆盖（如换当前 authorization）。
+// 用于自动查分页、改参数重试。注意：对有副作用的 POST 请求要谨慎。
 func ReplayRequest(st *store.Store, args ReplayRequestArgs) (*replay.ReplayResult, error) {
-	return replay.ReplayRequest(st, args.RequestID, args.ParamOverrides, replay.ReplayOpts{
+	return replay.ReplayRequest(st, args.RequestID, args.ParamOverrides, args.HeadersOverrides, replay.ReplayOpts{
 		IncludeHeaders: args.IncludeHeaders,
 		MaxSize:        args.MaxSize,
 		TimeoutSec:     args.Timeout,
