@@ -3,7 +3,7 @@ import { beijingTimestamp } from '../shared/time.js';
 import { classify } from '../shared/classify.js';
 import { shouldFilter } from '../shared/filter.js';
 import { concatChunks, headersArrayToObject } from '../shared/capture.js';
-import { buildRecordPayload } from '../shared/recorder.js';
+import { buildRecordPayload, encodeBody } from '../shared/recorder.js';
 import * as wsClient from './ws-client.js';
 
 const RECEIVER_URL = 'http://127.0.0.1:9130';
@@ -71,7 +71,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.type === 'DYNAMIC_RECORD') {
-    handleDynamicRecord(msg.payload, sender.tab && sender.tab.id);
+    handleResponseBody(msg.payload);
     return false;
   }
 });
@@ -232,39 +232,73 @@ function onHeaders(details) {
   const contentType = respHeaders['content-type'];
   const kind = classify(contentType, details.url);
 
-  // dynamic 资源由 content script (inject.js) hook fetch/XHR 抓响应体，
-  // webRequest 不录 dynamic 避免重复
-  if (kind === 'dynamic') {
-    recordMap.delete(details.requestId);
-    return;
-  }
-
   entry.contentType = contentType;
   entry.responseHeaders = respHeaders;
   entry.resourceType = kind;
+  // dynamic 的 responseBody 标记为 undefined，等 content script 补；
+  // static 的 responseBody 为 null（不需要）
+  entry.responseBody = (kind === 'dynamic') ? undefined : null;
 }
 
 async function onComplete(details) {
   const entry = recordMap.get(details.requestId);
-  if (!entry) return;  // dynamic 的已在 onHeaders 删了
+  if (!entry) return;
+
+  // dynamic 等待 content script (inject.js) 的响应体，超时 5s
+  if (entry.resourceType === 'dynamic' && entry.responseBody === undefined) {
+    await new Promise((resolve) => {
+      const timeout = setTimeout(() => {
+        entry.responseBody = null;  // 超时无响应体，只存元数据
+        resolve();
+      }, 5000);
+      const check = () => {
+        if (entry.responseBody !== undefined) {
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          setTimeout(check, 50);
+        }
+      };
+      check();
+    });
+  }
 
   const completedAt = beijingTimestamp();
-  const payload = buildRecordPayload({
-    sessionId: state.sessionId,
-    tabId: entry.tabId,
+
+  // 请求体编码（webRequest 抓的 Uint8Array）
+  let reqBody = null, reqBodyEnc = null;
+  if (entry.requestBody && entry.requestBody.length > 0) {
+    const enc = encodeBody(entry.requestBody);
+    reqBody = enc.body;
+    reqBodyEnc = enc.encoding === 'utf8' ? 'utf8' : 'base64';
+  }
+
+  // 响应体（content script 已编码 {type, value}）
+  let respBody = null, respBodyEnc = null;
+  if (entry.responseBody) {
+    respBody = entry.responseBody.value;
+    respBodyEnc = entry.responseBody.type === 'base64' ? 'base64' : 'utf8';
+  }
+
+  const payload = {
+    session_id: state.sessionId,
+    tab_id: entry.tabId,
     method: entry.method,
     url: entry.url,
-    requestHeaders: entry.requestHeaders,
-    requestBody: entry.requestBody,
-    statusCode: details.statusCode,
-    responseHeaders: entry.responseHeaders,
-    body: null,  // static 不附响应体
-    resourceType: entry.resourceType,
-    contentType: entry.contentType,
-    startedAt: entry.startedAt,
-    completedAt,
-    durationMs: 0,
-  });
+    request_headers: entry.requestHeaders,  // webRequest 抓的完整 headers
+    request_body: reqBody,
+    request_body_encoding: reqBodyEnc,
+    status_code: details.statusCode,
+    response_headers: entry.responseHeaders,
+    response_body: respBody,
+    response_body_encoding: respBodyEnc,
+    response_body_truncated: false,
+    resource_type: entry.resourceType,
+    content_type: entry.contentType,
+    started_at: entry.startedAt,
+    completed_at: completedAt,
+    duration_ms: 0,
+  };
 
   try {
     await fetch(`${RECEIVER_URL}/record`, {
@@ -282,48 +316,19 @@ async function onComplete(details) {
   recordMap.delete(details.requestId);
 }
 
-// content script (inject.js) hook fetch/XHR 抓的动态资源记录
-async function handleDynamicRecord(payload, tabId) {
+// content script (inject.js) hook fetch/XHR 抓的响应体，存到匹配的 webRequest entry
+function handleResponseBody(payload) {
   if (state.mode !== 'RECORDING') return;
   if (shouldFilter(payload.url, filterConfig.extraBlocklist) && filterConfig.filterThirdParty) return;
 
-  const reqEnc = payload.requestBody ? (payload.requestBody.type === 'base64' ? 'base64' : 'utf8') : null;
-  const reqBody = payload.requestBody ? payload.requestBody.value : null;
-  const respEnc = payload.responseBody ? (payload.responseBody.type === 'base64' ? 'base64' : 'utf8') : null;
-  const respBody = payload.responseBody ? payload.responseBody.value : null;
-
-  const recordPayload = {
-    session_id: state.sessionId,
-    tab_id: tabId || 0,
-    method: payload.method,
-    url: payload.url,
-    request_headers: payload.requestHeaders || {},
-    request_body: reqBody,
-    request_body_encoding: reqEnc,
-    status_code: payload.status || 0,
-    response_headers: payload.responseHeaders || {},
-    response_body: respBody,
-    response_body_encoding: respEnc,
-    response_body_truncated: false,
-    resource_type: 'dynamic',
-    content_type: payload.contentType || '',
-    started_at: beijingTimestamp(),
-    completed_at: beijingTimestamp(),
-    duration_ms: 0,
-  };
-
-  try {
-    await fetch(`${RECEIVER_URL}/record`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(recordPayload),
-    });
-    state.count++;
-    chrome.storage.local.set({ recordingState: state });
-    broadcastState();
-  } catch (e) {
-    console.error('POST /record (dynamic) failed:', e);
+  // 在 recordMap 找匹配 entry（URL + method + responseBody 未设）
+  for (const entry of recordMap.values()) {
+    if (entry.url === payload.url && entry.method === payload.method && entry.responseBody === undefined) {
+      entry.responseBody = payload.responseBody;
+      return;
+    }
   }
+  // 没匹配（webRequest 没抓到该请求，或 onCompleted 已超时删了 entry）
 }
 
 function onError(details) {
