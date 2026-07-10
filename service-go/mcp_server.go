@@ -21,7 +21,8 @@ func RunMCPServer(st *store.Store) error {
 	registerGetRequest(s, st)
 	registerGetResponseBody(s, st)
 	registerSearchRequests(s, st)
-	// 其余工具在 Task 9-10 注册
+	registerReplayStatic(s, st)
+	// 其余工具在 Task 10 注册
 
 	log.Println("MCP server running on stdio")
 	if err := server.ServeStdio(s); err != nil {
@@ -145,6 +146,34 @@ func registerSearchRequests(s *server.MCPServer, st *store.Store) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		result, err := SearchRequests(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerReplayStatic 注册 replay_static 工具。
+// 用存的请求元数据重新请求静态资源，返回响应体。
+// 静态资源（录制时不存 body）必须用此工具；动态资源应改用 get_response_body。
+func registerReplayStatic(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("replay_static",
+		mcp.WithDescription("用存的元数据重新请求静态资源，返回响应体。动态资源请用 get_response_body"),
+		mcp.WithString("request_id", mcp.Required(), mcp.Description("request ID")),
+		mcp.WithBoolean("include_headers", mcp.Description("是否返回响应头")),
+		mcp.WithNumber("max_size", mcp.Description("最大返回字节数，默认 1MB")),
+		mcp.WithNumber("timeout", mcp.Description("超时秒数，默认 30")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args ReplayStaticArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := ReplayStatic(st, args)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

@@ -173,3 +173,38 @@ func TestSearchRequestsViaTool(t *testing.T) {
 		t.Errorf("search = %+v, want [r1]", got)
 	}
 }
+
+// TestReplayStatic_DynamicReturnsError 验证 dynamic 资源调 replay_static 时
+// error 从 replay.Do 透传到工具层（引导 LLM 改用 get_response_body）。
+func TestReplayStatic_DynamicReturnsError(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	if err := st.CreateSession(store.Session{ID: "s1", Name: "n", TabScope: "current", StartedAt: "t"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.InsertRequest(store.Request{ID: "r1", SessionID: "s1", Method: "GET", URL: "x", StartedAt: "t", ResourceType: "dynamic"}); err != nil {
+		t.Fatalf("InsertRequest: %v", err)
+	}
+
+	_, err = ReplayStatic(st, ReplayStaticArgs{RequestID: "r1"})
+	if err == nil {
+		t.Errorf("expected error for dynamic resource, got nil")
+	}
+}
+
+// TestReplayStatic_NotFound 验证 request 不存在时返回 error。
+func TestReplayStatic_NotFound(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	_, err = ReplayStatic(st, ReplayStaticArgs{RequestID: "nope"})
+	if err == nil {
+		t.Errorf("expected error for not found, got nil")
+	}
+}

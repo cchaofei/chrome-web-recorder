@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"webrecorder/replay"
 	"webrecorder/store"
 )
 
@@ -229,4 +230,24 @@ func SearchRequests(st *store.Store, args SearchRequestsArgs) ([]RequestSummary,
 		})
 	}
 	return out, nil
+}
+
+// ReplayStaticArgs 是 replay_static 工具的入参。
+type ReplayStaticArgs struct {
+	RequestID      string `json:"request_id"`
+	IncludeHeaders bool   `json:"include_headers"`
+	MaxSize        int    `json:"max_size"`
+	Timeout        int    `json:"timeout"`
+}
+
+// ReplayStatic 是 replay_static 工具的处理函数。
+// 用存的请求元数据重新请求静态资源，返回响应体。
+// 动态资源（resource_type=dynamic）在 replay.Do 内部返回 error 引导用 get_response_body。
+// 4xx/5xx 不返回 error，而是 ReplayFailed=true 填到 result 里返回。
+func ReplayStatic(st *store.Store, args ReplayStaticArgs) (*replay.ReplayResult, error) {
+	return replay.Do(st, args.RequestID, replay.ReplayOpts{
+		IncludeHeaders: args.IncludeHeaders,
+		MaxSize:        args.MaxSize,
+		TimeoutSec:     args.Timeout,
+	})
 }
