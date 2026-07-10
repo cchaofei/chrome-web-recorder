@@ -1,6 +1,7 @@
 node_modules/
 service-go/bin/
 service-go/dist/
+dist/
 .DS_Store
 *.log
 .superpowers/
