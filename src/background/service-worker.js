@@ -46,7 +46,7 @@ chrome.storage.local.get(['recordingState'], (result) => {
   }
 });
 
-// popup → service worker 消息
+// popup → service worker 消息（合并到一个 listener，避免多 listener 冲突）
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'START_RECORD') {
     startRecord(msg.sessionName, msg.tabScope).then(sendResponse);
@@ -59,6 +59,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'GET_STATE') {
     sendResponse(state);
     return true;
+  }
+  if (msg.type === 'FLOATBAR_STOP') {
+    stopRecord();
+    return false;
+  }
+  if (msg.type === 'UPDATE_FILTER') {
+    filterConfig = { ...filterConfig, ...msg.filterConfig };
+    chrome.storage.local.set({ filterConfig });
+    return false;
   }
 });
 
@@ -141,6 +150,7 @@ function registerWebRequestListeners(scopeTabId) {
   if (scopeTabId) filter.tabId = scopeTabId;
   const reqOpt = ['requestBody', 'extraHeaders'];
   const hdrOpt = ['extraHeaders'];
+  console.log('[webrecorder] 注册 webRequest 监听器, filter:', JSON.stringify(filter));
 
   chrome.webRequest.onBeforeRequest.addListener(onBefore, filter, reqOpt);
   chrome.webRequest.onSendHeaders.addListener(onSend, filter, hdrOpt);
@@ -171,7 +181,9 @@ function unregisterWebRequestListeners() {
 }
 
 function onBefore(details) {
+  console.log('[webrecorder] onBefore:', details.method, details.url, 'tabId:', details.tabId);
   if (shouldFilter(details.url, filterConfig.extraBlocklist) && filterConfig.filterThirdParty) {
+    console.log('[webrecorder] 过滤掉:', details.url);
     return; // 被过滤，不录
   }
   // 解析请求体
@@ -306,14 +318,3 @@ function onError(details) {
   }
   recordMap.delete(details.requestId);
 }
-
-// content → service worker 消息（浮标点 × 停止 / 更新过滤配置）
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.type === 'FLOATBAR_STOP') {
-    stopRecord();
-  }
-  if (msg.type === 'UPDATE_FILTER') {
-    filterConfig = { ...filterConfig, ...msg.filterConfig };
-    chrome.storage.local.set({ filterConfig });
-  }
-});
