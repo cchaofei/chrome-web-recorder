@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -109,6 +110,94 @@ func Do(st *store.Store, requestID string, opts ReplayOpts) (*ReplayResult, erro
 	}
 
 	// 按内容类型决定编码：二进制 base64，文本类直接 string
+	if isBinary(resp.Header.Get("Content-Type")) {
+		result.Encoding = "base64"
+		result.Body = base64.StdEncoding.EncodeToString(body)
+	} else {
+		result.Encoding = "text"
+		result.Body = string(body)
+	}
+	return result, nil
+}
+
+// ReplayRequest 用存的请求元数据重放，支持覆盖 URL query 参数。
+// 不区分 static/dynamic（dynamic 也重放，用于自动查分页、改参数重试等）。
+// 用录制的 headers（含 cookie/authorization）自动带认证。
+// 注意：对有副作用的 POST 请求要谨慎。
+func ReplayRequest(st *store.Store, requestID string, paramOverrides map[string]string, opts ReplayOpts) (*ReplayResult, error) {
+	r, err := st.GetRequest(requestID)
+	if err != nil {
+		return nil, fmt.Errorf("request not found: %s", requestID)
+	}
+
+	timeoutSec := opts.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 30
+	}
+	maxSize := opts.MaxSize
+	if maxSize <= 0 {
+		maxSize = 1024 * 1024
+	}
+
+	// 解析 URL，应用 param overrides（覆盖 query 参数，如 page=2）
+	finalURL := r.URL
+	if len(paramOverrides) > 0 {
+		u, err := url.Parse(r.URL)
+		if err != nil {
+			return nil, fmt.Errorf("parse url: %w", err)
+		}
+		q := u.Query()
+		for k, v := range paramOverrides {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+		finalURL = u.String()
+	}
+
+	var reqHeaders map[string]string
+	_ = json.Unmarshal([]byte(r.RequestHeaders), &reqHeaders)
+
+	var bodyReader io.Reader
+	if len(r.RequestBody) > 0 {
+		bodyReader = strings.NewReader(string(r.RequestBody))
+	}
+
+	httpReq, err := http.NewRequest(r.Method, finalURL, bodyReader)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	for k, v := range reqHeaders {
+		if autoHeaders[strings.ToLower(k)] {
+			continue
+		}
+		httpReq.Header.Set(k, v)
+	}
+
+	client := &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return &ReplayResult{ReplayFailed: true}, fmt.Errorf("replay request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxSize)+1))
+	if err != nil {
+		return &ReplayResult{Status: resp.StatusCode, ReplayFailed: true}, err
+	}
+	truncated := len(body) > maxSize
+	if truncated {
+		body = body[:maxSize]
+	}
+
+	result := &ReplayResult{
+		Status:     resp.StatusCode,
+		ContentType: resp.Header.Get("Content-Type"),
+		Truncated:  truncated,
+	}
+	if resp.StatusCode >= 400 {
+		result.ReplayFailed = true
+	}
+
 	if isBinary(resp.Header.Get("Content-Type")) {
 		result.Encoding = "base64"
 		result.Body = base64.StdEncoding.EncodeToString(body)

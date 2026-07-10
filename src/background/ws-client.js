@@ -113,7 +113,7 @@ function waitForTabComplete(tabId, timeoutMs) {
 async function runEvaluate(tabId, script, timeoutMs) {
   const evalPromise = chrome.scripting.executeScript({
     target: { tabId },
-    world: 'MAIN',
+    world: 'ISOLATED',
     func: new Function('return (' + script + ')()'),
   });
   const timeoutPromise = new Promise((_, reject) =>

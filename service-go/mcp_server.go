@@ -23,6 +23,7 @@ func RunMCPServer(st *store.Store, httpPort int) error {
 	registerGetResponseBody(s, st)
 	registerSearchRequests(s, st)
 	registerReplayStatic(s, st)
+	registerReplayRequest(s, st)
 	registerNavigate(s, st, httpPort)
 	registerEvaluate(s, st, httpPort)
 
@@ -227,6 +228,35 @@ func registerReplayStatic(s *server.MCPServer, st *store.Store) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		result, err := ReplayStatic(st, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerReplayRequest 注册 replay_request 工具。
+// 用存的请求元数据重放（支持 static + dynamic），可覆盖 URL query 参数。
+// 用录制的 headers（含 cookie/authorization）自动带认证。用于自动查分页、改参数重试。
+func registerReplayRequest(s *server.MCPServer, st *store.Store) {
+	tool := mcp.NewTool("replay_request",
+		mcp.WithDescription("用存的请求元数据重放（static/dynamic 都行），可覆盖 URL query 参数（如 page=2）。自动带录制的 cookie/authorization。用于自动查分页、改参数重试。对有副作用的 POST 要谨慎"),
+		mcp.WithString("request_id", mcp.Required(), mcp.Description("request ID")),
+		mcp.WithObject("param_overrides", mcp.Description("要覆盖的 URL query 参数 map[string]string，如 {\"page\":\"2\",\"pageSize\":\"20\"}")),
+		mcp.WithBoolean("include_headers", mcp.Description("是否返回响应头")),
+		mcp.WithNumber("max_size", mcp.Description("最大返回字节数，默认 1MB")),
+		mcp.WithNumber("timeout", mcp.Description("超时秒数，默认 30")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args ReplayRequestArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := ReplayRequest(st, args)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
