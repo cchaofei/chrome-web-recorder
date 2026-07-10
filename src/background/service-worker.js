@@ -4,8 +4,23 @@ import { classify } from '../shared/classify.js';
 import { shouldFilter } from '../shared/filter.js';
 import { concatChunks, headersArrayToObject } from '../shared/capture.js';
 import { buildRecordPayload } from '../shared/recorder.js';
+import * as wsClient from './ws-client.js';
 
 const RECEIVER_URL = 'http://127.0.0.1:9130';
+
+// 启动时连接 WS 控制通道（接收 service-go 转发的 navigate/evaluate 命令）
+wsClient.connect();
+
+// keep-alive：18s 检查一次，断线重连。
+// MV3 service worker 30s 销毁，chrome.alarms 不受销毁影响，触发时唤醒 worker。
+chrome.alarms.create('ws-keepalive', { periodInMinutes: 0.3 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'ws-keepalive') {
+    if (!wsClient.isConnected()) {
+      wsClient.connect();
+    }
+  }
+});
 
 // 录制状态
 let state = { mode: 'IDLE', sessionId: null, tabId: null, sessionName: null, count: 0 };
