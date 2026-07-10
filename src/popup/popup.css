@@ -1,0 +1,79 @@
+body {
+  width: 280px;
+  font-family: -apple-system, "PingFang SC", sans-serif;
+  font-size: 13px;
+  color: #333;
+  margin: 0;
+  padding: 12px;
+}
+.header {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #eee;
+}
+.status {
+  font-size: 13px;
+  color: #666;
+  margin-bottom: 8px;
+}
+#recording-view .status {
+  color: #ff4444;
+  font-weight: 600;
+}
+.field {
+  display: block;
+  margin-bottom: 8px;
+}
+.field > span {
+  display: block;
+  font-size: 12px;
+  color: #999;
+  margin-bottom: 2px;
+}
+.field label {
+  margin-right: 8px;
+  font-size: 12px;
+}
+.field input[type="text"] {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid #ddd;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+.checkbox {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+button {
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+  margin-top: 4px;
+}
+button.primary { background: #2563eb; color: white; }
+button.primary:hover { background: #1d4ed8; }
+button.danger { background: #dc2626; color: white; }
+button.danger:hover { background: #b91c1c; }
+.section {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid #eee;
+}
+.section-title {
+  font-size: 12px;
+  color: #999;
+  margin-bottom: 6px;
+}
+.info {
+  font-size: 12px;
+  color: #666;
+  margin-bottom: 4px;
+}
+[hidden] { display: none; }

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">WebRecorder</div>
+
+  <div id="idle-view">
+    <div class="status">状态：未录制</div>
+    <label class="field">
+      <span>会话名</span>
+      <input type="text" id="session-name" placeholder="留空用时间戳">
+    </label>
+    <div class="field">
+      <span>范围</span>
+      <label><input type="radio" name="scope" value="current" checked> 当前 tab</label>
+      <label><input type="radio" name="scope" value="all"> 所有</label>
+    </div>
+    <button id="start-btn" class="primary">开始录制</button>
+
+    <div class="section">
+      <div class="section-title">过滤配置</div>
+      <label class="checkbox">
+        <input type="checkbox" id="filter-third-party" checked>
+        过滤统计/广告域名
+      </label>
+      <label class="field">
+        <span>额外屏蔽（逗号分隔子串）</span>
+        <input type="text" id="extra-blocklist" placeholder="track.example.com, ads.">
+      </label>
+    </div>
+  </div>
+
+  <div id="recording-view" hidden>
+    <div class="status">● 录制中</div>
+    <div class="info">会话：<span id="cur-name"></span></div>
+    <div class="info">已录制：<span id="cur-count">0</span> 请求</div>
+    <button id="stop-btn" class="danger">停止录制</button>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
