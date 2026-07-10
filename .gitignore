@@ -1,0 +1,5 @@
+node_modules/
+service-go/bin/
+service-go/dist/
+.DS_Store
+*.log
