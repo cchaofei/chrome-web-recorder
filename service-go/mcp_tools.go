@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"webrecorder/replay"
@@ -250,4 +252,104 @@ func ReplayStatic(st *store.Store, args ReplayStaticArgs) (*replay.ReplayResult,
 		MaxSize:        args.MaxSize,
 		TimeoutSec:     args.Timeout,
 	})
+}
+
+// NavigateArgs 是 navigate 工具的入参。
+type NavigateArgs struct {
+	URL   string `json:"url"`
+	TabID int    `json:"tabId"`
+}
+
+// NavigateResult 是 navigate 工具返回的结果。
+// receiver 没起 / 扩展没连 / WS 超时都不返回 error，而是 OK=false + Error 字符串（让 LLM 能读到原因）。
+type NavigateResult struct {
+	OK       bool   `json:"ok"`
+	FinalURL string `json:"final_url,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// Navigate 是 navigate 工具的处理函数。
+// 通过 HTTP 调常驻进程的 /internal/navigate 端点，常驻进程再通过 WS 转给扩展。
+// httpPort 是常驻进程的 HTTP 端口（MCP 进程和常驻进程不在一起）。
+func Navigate(httpPort int, args NavigateArgs) (*NavigateResult, error) {
+	body, _ := json.Marshal(map[string]interface{}{
+		"url": args.URL, "tabId": args.TabID,
+	})
+	resp, err := http.Post(
+		fmt.Sprintf("http://127.0.0.1:%d/internal/navigate", httpPort),
+		"application/json", bytes.NewReader(body),
+	)
+	if err != nil {
+		return &NavigateResult{OK: false, Error: "receiver not running: " + err.Error()}, nil
+	}
+	defer resp.Body.Close()
+
+	var wsResp struct {
+		ID     string          `json:"id"`
+		OK     bool            `json:"ok"`
+		Result json.RawMessage `json:"result"`
+		Error  string          `json:"error"`
+	}
+	json.NewDecoder(resp.Body).Decode(&wsResp)
+
+	if !wsResp.OK {
+		return &NavigateResult{OK: false, Error: wsResp.Error}, nil
+	}
+	var r struct {
+		FinalURL string `json:"finalUrl"`
+		Title    string `json:"title"`
+	}
+	json.Unmarshal(wsResp.Result, &r)
+	return &NavigateResult{OK: true, FinalURL: r.FinalURL, Title: r.Title}, nil
+}
+
+// EvaluateArgs 是 evaluate 工具的入参。
+type EvaluateArgs struct {
+	Script  string `json:"script"`
+	TabID   int    `json:"tabId"`
+	Timeout int    `json:"timeout"`
+}
+
+// EvaluateResult 是 evaluate 工具返回的结果。
+// Result 是扩展执行 JS 后返回的原始 JSON（可能是字符串/数字/对象等）。
+type EvaluateResult struct {
+	OK        bool            `json:"ok"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Exception string          `json:"exception,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+// Evaluate 是 evaluate 工具的处理函数。
+// 通过 HTTP 调常驻进程的 /internal/evaluate 端点，常驻进程再通过 WS 转给扩展。
+// timeout<=0 时默认 10 秒。
+func Evaluate(httpPort int, args EvaluateArgs) (*EvaluateResult, error) {
+	timeout := args.Timeout
+	if timeout <= 0 {
+		timeout = 10
+	}
+	body, _ := json.Marshal(map[string]interface{}{
+		"script": args.Script, "tabId": args.TabID, "timeout": timeout,
+	})
+	resp, err := http.Post(
+		fmt.Sprintf("http://127.0.0.1:%d/internal/evaluate", httpPort),
+		"application/json", bytes.NewReader(body),
+	)
+	if err != nil {
+		return &EvaluateResult{OK: false, Error: "receiver not running: " + err.Error()}, nil
+	}
+	defer resp.Body.Close()
+
+	var wsResp struct {
+		ID     string          `json:"id"`
+		OK     bool            `json:"ok"`
+		Result json.RawMessage `json:"result"`
+		Error  string          `json:"error"`
+	}
+	json.NewDecoder(resp.Body).Decode(&wsResp)
+
+	if !wsResp.OK {
+		return &EvaluateResult{OK: false, Error: wsResp.Error}, nil
+	}
+	return &EvaluateResult{OK: true, Result: wsResp.Result}, nil
 }

@@ -33,7 +33,7 @@ func main() {
 			log.Fatalf("http receiver: %v", err)
 		}
 	case "mcp":
-		if err := RunMCPServer(st); err != nil {
+		if err := RunMCPServer(st, cfg.HTTPPort); err != nil {
 			log.Fatalf("mcp server: %v", err)
 		}
 	}

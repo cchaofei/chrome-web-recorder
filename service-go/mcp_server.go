@@ -11,7 +11,8 @@ import (
 )
 
 // RunMCPServer 启动 MCP stdio server，阻塞直到出错或 stdin 关闭。
-func RunMCPServer(st *store.Store) error {
+// httpPort 是常驻进程的 HTTP 端口，navigate/evaluate 工具通过它调 /internal/* 端点。
+func RunMCPServer(st *store.Store, httpPort int) error {
 	s := server.NewMCPServer("web-recorder", "0.1.0",
 		server.WithToolCapabilities(true),
 	)
@@ -22,13 +23,65 @@ func RunMCPServer(st *store.Store) error {
 	registerGetResponseBody(s, st)
 	registerSearchRequests(s, st)
 	registerReplayStatic(s, st)
-	// 其余工具在 Task 10 注册
+	registerNavigate(s, st, httpPort)
+	registerEvaluate(s, st, httpPort)
 
 	log.Println("MCP server running on stdio")
 	if err := server.ServeStdio(s); err != nil {
 		return err
 	}
 	return nil
+}
+
+// registerNavigate 注册 navigate 工具。
+// 通过 HTTP 调常驻进程的 /internal/navigate 端点，常驻进程再通过 WS 转给扩展。
+func registerNavigate(s *server.MCPServer, st *store.Store, httpPort int) {
+	tool := mcp.NewTool("navigate",
+		mcp.WithDescription("控制浏览器跳转到指定 URL"),
+		mcp.WithString("url", mcp.Required(), mcp.Description("目标 URL")),
+		mcp.WithNumber("tabId", mcp.Description("目标 tab ID，不传用当前激活 tab")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args NavigateArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := Navigate(httpPort, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
+}
+
+// registerEvaluate 注册 evaluate 工具。
+// 通过 HTTP 调常驻进程的 /internal/evaluate 端点，常驻进程再通过 WS 转给扩展。
+func registerEvaluate(s *server.MCPServer, st *store.Store, httpPort int) {
+	tool := mcp.NewTool("evaluate",
+		mcp.WithDescription("在页面执行任意 JS 并返回结果（MAIN world，能访问页面 JS 上下文）"),
+		mcp.WithString("script", mcp.Required(), mcp.Description("要执行的 JS 表达式")),
+		mcp.WithNumber("tabId", mcp.Description("目标 tab ID，不传用当前激活 tab")),
+		mcp.WithNumber("timeout", mcp.Description("超时秒数，默认 10")),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args EvaluateArgs
+		if err := req.BindArguments(&args); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		result, err := Evaluate(httpPort, args)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return mcp.NewToolResultText(string(data)), nil
+	})
 }
 
 // registerListSessions 注册 list_sessions 工具。

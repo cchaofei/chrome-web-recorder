@@ -1,6 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 
 	"webrecorder/store"
@@ -206,5 +214,144 @@ func TestReplayStatic_NotFound(t *testing.T) {
 	_, err = ReplayStatic(st, ReplayStaticArgs{RequestID: "nope"})
 	if err == nil {
 		t.Errorf("expected error for not found, got nil")
+	}
+}
+
+// portFromURL 从 httptest server URL（如 http://127.0.0.1:54321）提取端口。
+func portFromURL(rawURL string) int {
+	u, _ := url.Parse(rawURL)
+	n, _ := strconv.Atoi(u.Port())
+	return n
+}
+
+// TestNavigate_ReceiverDown 验证常驻进程没起时返回 OK=false + "receiver not running" 错误。
+// 用端口 1（没人监听）模拟 receiver 没起。
+func TestNavigate_ReceiverDown(t *testing.T) {
+	result, err := Navigate(1, NavigateArgs{URL: "https://x.com"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if result.OK {
+		t.Errorf("expected ok=false when receiver down")
+	}
+	if !strings.Contains(result.Error, "receiver not running") {
+		t.Errorf("error = %q", result.Error)
+	}
+}
+
+// TestNavigate_Success 验证常驻进程返回成功 WS 回包时，Navigate 解析出 finalUrl/title。
+func TestNavigate_Success(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 验证 body 含 url
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(body, []byte("https://example.com")) {
+			t.Errorf("navigate body missing url: %s", body)
+		}
+		// 模拟 WS 回包（ws_control.Response 结构）
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "cmd_x", "ok": true,
+			"result": map[string]string{"finalUrl": "https://example.com/", "title": "Example"},
+		})
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	result, err := Navigate(port, NavigateArgs{URL: "https://example.com"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !result.OK || result.Title != "Example" {
+		t.Errorf("got %+v", result)
+	}
+	if result.FinalURL != "https://example.com/" {
+		t.Errorf("final_url = %q, want https://example.com/", result.FinalURL)
+	}
+}
+
+// TestNavigate_WSError 验证常驻进程返回 ok=false（扩展没连 / WS 超时）时透传 error。
+func TestNavigate_WSError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "cmd_x", "ok": false, "error": "extension not connected",
+		})
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	result, err := Navigate(port, NavigateArgs{URL: "https://example.com"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if result.OK {
+		t.Errorf("expected ok=false")
+	}
+	if result.Error != "extension not connected" {
+		t.Errorf("error = %q, want \"extension not connected\"", result.Error)
+	}
+}
+
+// TestEvaluate_Success 验证常驻进程返回成功 WS 回包时，Evaluate 返回原始 result。
+func TestEvaluate_Success(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 验证 timeout 默认值（不传 timeout 时应填 10）
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(body, []byte(`"timeout":10`)) {
+			t.Errorf("evaluate body missing default timeout=10: %s", body)
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "cmd_x", "ok": true,
+			"result": "Hello World",
+		})
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	result, err := Evaluate(port, EvaluateArgs{Script: "document.title"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !result.OK {
+		t.Errorf("expected ok, got %+v", result)
+	}
+	if string(result.Result) != `"Hello World"` {
+		t.Errorf("result = %s, want \"Hello World\"", string(result.Result))
+	}
+}
+
+// TestEvaluate_DefaultTimeout 验证 timeout<=0 时 clamp 到 10。
+func TestEvaluate_DefaultTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(body, []byte(`"timeout":10`)) {
+			t.Errorf("evaluate body missing default timeout=10: %s", body)
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "cmd_x", "ok": true, "result": "ok",
+		})
+	}))
+	defer srv.Close()
+
+	port := portFromURL(srv.URL)
+	// timeout=0 应被 clamp 到 10
+	result, err := Evaluate(port, EvaluateArgs{Script: "1+1", Timeout: 0})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !result.OK {
+		t.Errorf("expected ok, got %+v", result)
+	}
+}
+
+// TestEvaluate_ReceiverDown 验证常驻进程没起时返回 OK=false + "receiver not running"。
+func TestEvaluate_ReceiverDown(t *testing.T) {
+	result, err := Evaluate(1, EvaluateArgs{Script: "1+1"})
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if result.OK {
+		t.Errorf("expected ok=false when receiver down")
+	}
+	if !strings.Contains(result.Error, "receiver not running") {
+		t.Errorf("error = %q", result.Error)
 	}
 }
