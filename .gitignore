@@ -3,3 +3,4 @@ service-go/bin/
 service-go/dist/
 .DS_Store
 *.log
+.superpowers/
