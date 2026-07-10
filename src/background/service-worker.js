@@ -164,7 +164,6 @@ function registerWebRequestListeners(scopeTabId) {
   if (scopeTabId) filter.tabId = scopeTabId;
   const reqOpt = ['requestBody', 'extraHeaders'];
   const hdrOpt = ['extraHeaders'];
-  console.log('[webrecorder] 注册 webRequest 监听器, filter:', JSON.stringify(filter));
 
   chrome.webRequest.onBeforeRequest.addListener(onBefore, filter, reqOpt);
   chrome.webRequest.onSendHeaders.addListener(onSend, filter, hdrOpt);
@@ -195,9 +194,7 @@ function unregisterWebRequestListeners() {
 }
 
 function onBefore(details) {
-  console.log('[webrecorder] onBefore:', details.method, details.url, 'tabId:', details.tabId);
   if (shouldFilter(details.url, filterConfig.extraBlocklist) && filterConfig.filterThirdParty) {
-    console.log('[webrecorder] 过滤掉:', details.url);
     return; // 被过滤，不录
   }
   // 解析请求体
