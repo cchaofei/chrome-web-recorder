@@ -124,7 +124,9 @@ function broadcastState() {
 
 // webRequest 五阶段监听
 function registerWebRequestListeners(scopeTabId) {
-  const filter = scopeTabId ? { tabId: scopeTabId } : {};
+  // Chrome webRequest filter 必须含 urls（即使要限定 tab）
+  const filter = { urls: ['<all_urls>'] };
+  if (scopeTabId) filter.tabId = scopeTabId;
   const reqOpt = ['requestBody', 'extraHeaders'];
   const hdrOpt = ['extraHeaders'];
 
