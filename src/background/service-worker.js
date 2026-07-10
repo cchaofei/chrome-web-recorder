@@ -1,5 +1,9 @@
 import { generateSessionId, defaultSessionName } from '../shared/session.js';
 import { beijingTimestamp } from '../shared/time.js';
+import { classify } from '../shared/classify.js';
+import { shouldFilter } from '../shared/filter.js';
+import { concatChunks, headersArrayToObject } from '../shared/capture.js';
+import { buildRecordPayload } from '../shared/recorder.js';
 
 const RECEIVER_URL = 'http://127.0.0.1:9130';
 
@@ -7,6 +11,16 @@ const RECEIVER_URL = 'http://127.0.0.1:9130';
 let state = { mode: 'IDLE', sessionId: null, tabId: null, sessionName: null, count: 0 };
 // recordMap: requestId -> { method, url, requestBody, requestHeaders, startedAt, filter, chunks }
 const recordMap = new Map();
+
+// 用户过滤配置（从 chrome.storage 读）
+let filterConfig = { filterThirdParty: true, extraBlocklist: [] };
+
+// 启动时读过滤配置
+chrome.storage.local.get(['filterConfig'], (result) => {
+  if (result.filterConfig) {
+    filterConfig = { ...filterConfig, ...result.filterConfig };
+  }
+});
 
 // popup → service worker 消息
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -87,13 +101,173 @@ function broadcastState() {
   });
 }
 
-// webRequest 监听器在 Task 12 注册
-function registerWebRequestListeners(tabId) {}
-function unregisterWebRequestListeners() {}
+// webRequest 五阶段监听
+function registerWebRequestListeners(scopeTabId) {
+  const filter = scopeTabId ? { tabId: scopeTabId } : {};
+  const reqOpt = ['requestBody', 'extraHeaders'];
+  const hdrOpt = ['extraHeaders'];
 
-// content → service worker 消息（浮标点 × 停止）
+  chrome.webRequest.onBeforeRequest.addListener(onBefore, filter, reqOpt);
+  chrome.webRequest.onSendHeaders.addListener(onSend, filter, hdrOpt);
+  chrome.webRequest.onHeadersReceived.addListener(onHeaders, filter, ['responseHeaders']);
+  chrome.webRequest.onCompleted.addListener(onComplete, filter, ['responseHeaders']);
+  chrome.webRequest.onErrorOccurred.addListener(onError, filter);
+
+  // 保存引用，供注销用
+  registerWebRequestListeners._handlers = { onBefore, onSend, onHeaders, onComplete, onError, filter };
+}
+
+function unregisterWebRequestListeners() {
+  const h = registerWebRequestListeners._handlers;
+  if (!h) return;
+  chrome.webRequest.onBeforeRequest.removeListener(h.onBefore);
+  chrome.webRequest.onSendHeaders.removeListener(h.onSend);
+  chrome.webRequest.onHeadersReceived.removeListener(h.onHeaders);
+  chrome.webRequest.onCompleted.removeListener(h.onComplete);
+  chrome.webRequest.onErrorOccurred.removeListener(h.onError);
+  // 清理所有 filter
+  for (const entry of recordMap.values()) {
+    if (entry.filter) {
+      try { entry.filter.disconnect(); } catch (e) {}
+    }
+  }
+  recordMap.clear();
+  registerWebRequestListeners._handlers = null;
+}
+
+function onBefore(details) {
+  if (shouldFilter(details.url, filterConfig.extraBlocklist) && filterConfig.filterThirdParty) {
+    return; // 被过滤，不录
+  }
+  // 解析请求体
+  let requestBody = null;
+  if (details.requestBody && details.requestBody.raw && details.requestBody.raw.length > 0) {
+    const buf = details.requestBody.raw[0].bytes;
+    requestBody = new Uint8Array(buf);
+  }
+  recordMap.set(details.requestId, {
+    method: details.method,
+    url: details.url,
+    tabId: details.tabId,
+    requestBody,
+    requestHeaders: {},
+    startedAt: beijingTimestamp(),
+    filter: null,
+    chunks: [],
+  });
+}
+
+function onSend(details) {
+  const entry = recordMap.get(details.requestId);
+  if (!entry) return;
+  entry.requestHeaders = headersArrayToObject(details.requestHeaders);
+}
+
+function onHeaders(details) {
+  const entry = recordMap.get(details.requestId);
+  if (!entry) return;
+  const respHeaders = headersArrayToObject(details.responseHeaders);
+  const contentType = respHeaders['content-type'];
+  const kind = classify(contentType, details.url);
+
+  entry.contentType = contentType;
+  entry.responseHeaders = respHeaders;
+  entry.resourceType = kind;
+
+  if (kind === 'dynamic') {
+    // 创建 filter 抓响应体
+    try {
+      const filter = chrome.webRequest.filterResponseBody(details.requestId);
+      filter.onstart = () => {};
+      filter.ondata = (event) => {
+        entry.chunks.push(new Uint8Array(event.data));
+        filter.write(event.data); // 放行数据
+      };
+      filter.onstop = () => {
+        entry.completed = true;
+        filter.disconnect();
+      };
+      entry.filter = filter;
+    } catch (e) {
+      // filter 创建失败，标记无响应体
+      entry.filter = null;
+    }
+  }
+}
+
+async function onComplete(details) {
+  const entry = recordMap.get(details.requestId);
+  if (!entry) {
+    return;
+  }
+  const completedAt = beijingTimestamp();
+  const durationMs = 0; // 简化，实际可算 startedAt 差
+
+  // 等待 filter onstop（动态资源）
+  if (entry.filter && !entry.completed) {
+    await new Promise((resolve) => {
+      const check = () => {
+        if (entry.completed) resolve();
+        else setTimeout(check, 50);
+      };
+      check();
+    });
+  }
+
+  // 拼接响应体
+  let body = null;
+  if (entry.resourceType === 'dynamic' && entry.chunks.length > 0) {
+    body = concatChunks(entry.chunks);
+  }
+
+  const payload = buildRecordPayload({
+    sessionId: state.sessionId,
+    tabId: entry.tabId,
+    method: entry.method,
+    url: entry.url,
+    requestHeaders: entry.requestHeaders,
+    requestBody: entry.requestBody,
+    statusCode: details.statusCode,
+    responseHeaders: entry.responseHeaders,
+    body,
+    resourceType: entry.resourceType,
+    contentType: entry.contentType,
+    startedAt: entry.startedAt,
+    completedAt,
+    durationMs,
+  });
+
+  // POST /record
+  try {
+    await fetch(`${RECEIVER_URL}/record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    state.count++;
+    broadcastState(); // 更新浮标计数
+  } catch (e) {
+    console.error('POST /record failed:', e);
+  }
+
+  recordMap.delete(details.requestId);
+}
+
+function onError(details) {
+  const entry = recordMap.get(details.requestId);
+  if (entry && entry.filter) {
+    try { entry.filter.disconnect(); } catch (e) {}
+  }
+  recordMap.delete(details.requestId);
+}
+
+// content → service worker 消息（浮标点 × 停止 / 更新过滤配置）
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'FLOATBAR_STOP') {
     stopRecord();
+  }
+  if (msg.type === 'UPDATE_FILTER') {
+    filterConfig = { ...filterConfig, ...msg.filterConfig };
+    chrome.storage.local.set({ filterConfig });
   }
 });
